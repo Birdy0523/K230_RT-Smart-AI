@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>K230人脸识别考勤系统</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+    <div id="alert-overlay" class="alert-overlay">
+        <div class="alert-icon">&#9888;</div>
+        <div class="alert-body">
+            <div class="alert-title">安全告警</div>
+            <div class="alert-detail" id="alert-detail"></div>
+        </div>
+        <div class="alert-close" onclick="dismissAlert()">&times;</div>
+    </div>
+
+    <header class="header">
+        <div class="header-left">
+            <div class="logo">K230</div>
+            <div>
+                <h1>智能人脸识别考勤系统</h1>
+                <div class="subtitle">嘉楠 K230 RT-Smart AI 套件 | 活体检测 + 攻击防御</div>
+            </div>
+        </div>
+        <div class="header-right">
+            <span class="live-dot"></span>系统运行中
+        </div>
+    </header>
+
+    <div class="container">
+
+        <div class="stats-row">
+            <div class="stat-card" id="card-today">
+                <div class="stat-icon s-green">&#10003;</div>
+                <div class="stat-info">
+                    <div class="stat-label">今日打卡</div>
+                    <div class="stat-value" id="stat-today">0</div>
+                </div>
+            </div>
+            <div class="stat-card" id="card-total">
+                <div class="stat-icon s-blue">&#9776;</div>
+                <div class="stat-info">
+                    <div class="stat-label">总打卡记录</div>
+                    <div class="stat-value" id="stat-total">0</div>
+                </div>
+            </div>
+            <div class="stat-card" id="card-people">
+                <div class="stat-icon s-purple">&#9786;</div>
+                <div class="stat-info">
+                    <div class="stat-label">已注册人员</div>
+                    <div class="stat-value" id="stat-people">0</div>
+                </div>
+            </div>
+            <div class="stat-card warn-card" id="card-warnings">
+                <div class="stat-icon s-red">&#9888;</div>
+                <div class="stat-info">
+                    <div class="stat-label">今日告警</div>
+                    <div class="stat-value" id="stat-warnings">0</div>
+                </div>
+            </div>
+        </div>
+
+        <div class="main-panels">
+            <div class="panel feed-panel">
+                <div class="panel-header">
+                    <h2>打卡流水</h2>
+                    <span class="badge b-green" id="records-count">0 条</span>
+                </div>
+                <div class="feed-scroll" id="attendance-feed">
+                    <div class="feed-empty">等待打卡数据...</div>
+                </div>
+            </div>
+            <div class="panel warn-panel">
+                <div class="panel-header">
+                    <h2>安全告警日志</h2>
+                    <span class="badge b-red" id="warnings-count">0 条</span>
+                </div>
+                <div class="feed-scroll" id="warning-feed">
+                    <div class="feed-empty">暂无告警记录</div>
+                </div>
+            </div>
+        </div>
+
+        <div class="bottom-bar">
+            <div class="refresh-info">
+                自动刷新中 | 上次: <span id="last-refresh">--</span>
+            </div>
+            <div class="demo-buttons">
+                <button class="btn btn-green" onclick="simulateCheckin()">+ 模拟打卡</button>
+                <button class="btn btn-red" onclick="simulateAttack()">&#9888; 模拟攻击</button>
+                <button class="btn btn-clear" onclick="clearAll()">清空数据</button>
+            </div>
+        </div>
+
+    </div>
+
+    <script>
+        var lastRecordId = 0;
+        var lastWarningId = 0;
+        var prevWarningCount = 0;
+        var alertTimeout = null;
+
+        function formatTime(ts) {
+            var d = new Date(ts);
+            return d.toLocaleString("zh-CN", {hour12: false});
+        }
+
+        function formatShortTime(ts) {
+            var d = new Date(ts);
+            return d.toLocaleTimeString("zh-CN", {hour12: false});
+        }
+
+        function getSeverityClass(s) {
+            return s === "critical" ? "severity-critical" : "severity-warning";
+        }
+
+        function getSeverityLabel(s) {
+            return s === "critical" ? "严重" : "警告";
+        }
+
+        function getWarningIcon(type) {
+            if (type.indexOf("屏幕") !== -1 || type.indexOf("replay") !== -1) return "&#128187;";
+            if (type.indexOf("照片") !== -1 || type.indexOf("photo") !== -1) return "&#128444;";
+            if (type.indexOf("视频") !== -1 || type.indexOf("video") !== -1) return "&#127910;";
+            if (type.indexOf("3D") !== -1 || type.indexOf("mask") !== -1) return "&#128100;";
+            return "&#9888;";
+        }
+
+        function animateValue(el, start, end, duration) {
+            if (start === end) return;
+            var range = end - start;
+            var startTime = null;
+            function step(timestamp) {
+                if (!startTime) startTime = timestamp;
+                var progress = Math.min((timestamp - startTime) / duration, 1);
+                var eased = 1 - Math.pow(1 - progress, 3);
+                el.textContent = Math.round(start + range * eased);
+                if (progress < 1) requestAnimationFrame(step);
+            }
+            requestAnimationFrame(step);
+        }
+
+        function updateStats(stats) {
+            var elToday = document.getElementById("stat-today");
+            var elTotal = document.getElementById("stat-total");
+            var elPeople = document.getElementById("stat-people");
+            var elWarnings = document.getElementById("stat-warnings");
+
+            var curToday = parseInt(elToday.textContent) || 0;
+            var curTotal = parseInt(elTotal.textContent) || 0;
+            var curPeople = parseInt(elPeople.textContent) || 0;
+            var curWarnings = parseInt(elWarnings.textContent) || 0;
+
+            if (stats.today_records !== curToday) animateValue(elToday, curToday, stats.today_records, 600);
+            if (stats.total_records !== curTotal) animateValue(elTotal, curTotal, stats.total_records, 600);
+            if (stats.unique_people !== curPeople) animateValue(elPeople, curPeople, stats.unique_people, 600);
+            if (stats.today_warnings !== curWarnings) animateValue(elWarnings, curWarnings, stats.today_warnings, 600);
+
+            var warnCard = document.getElementById("card-warnings");
+            if (stats.today_warnings > prevWarningCount) {
+                warnCard.classList.add("pulse-warn");
+                setTimeout(function() { warnCard.classList.remove("pulse-warn"); }, 1200);
+            }
+            prevWarningCount = stats.today_warnings;
+        }
+
+        function createAttendanceCard(record, isNew) {
+            var card = document.createElement("div");
+            card.className = "attendance-card" + (isNew ? " card-enter" : "");
+            card.innerHTML =
+                '<div class="ac-left">' +
+                    '<div class="ac-check">&#10003;</div>' +
+                '</div>' +
+                '<div class="ac-body">' +
+                    '<div class="ac-name">' + record.name + '</div>' +
+                    '<div class="ac-time">' + formatTime(record.timestamp) + '</div>' +
+                '</div>' +
+                '<div class="ac-right">' +
+                    '<div class="ac-confidence">' + (record.confidence * 100).toFixed(1) + '%</div>' +
+                    '<div class="ac-badge">成功</div>' +
+                '</div>';
+            return card;
+        }
+
+        function createWarningCard(warning, isNew) {
+            var card = document.createElement("div");
+            var sevClass = getSeverityClass(warning.severity);
+            card.className = "warning-card " + sevClass + (isNew ? " card-enter" : "");
+            card.innerHTML =
+                '<div class="wc-left">' +
+                    '<div class="wc-icon">' + getWarningIcon(warning.type) + '</div>' +
+                '</div>' +
+                '<div class="wc-body">' +
+                    '<div class="wc-type">' + warning.type + '</div>' +
+                    '<div class="wc-detail">' + warning.detail + '</div>' +
+                    '<div class="wc-time">' + formatTime(warning.timestamp) + '</div>' +
+                '</div>' +
+                '<div class="wc-right">' +
+                    '<span class="severity-tag ' + sevClass + '">' + getSeverityLabel(warning.severity) + '</span>' +
+                '</div>';
+            return card;
+        }
+
+        function triggerAlert(warning) {
+            var overlay = document.getElementById("alert-overlay");
+            var detail = document.getElementById("alert-detail");
+            detail.textContent = "检测到 " + warning.type + " — " + warning.detail;
+            overlay.classList.add("active");
+            if (alertTimeout) clearTimeout(alertTimeout);
+            alertTimeout = setTimeout(function() {
+                overlay.classList.remove("active");
+            }, 5000);
+        }
+
+        function dismissAlert() {
+            var overlay = document.getElementById("alert-overlay");
+            overlay.classList.remove("active");
+            if (alertTimeout) clearTimeout(alertTimeout);
+        }
+
+        async function refresh() {
+            try {
+                var resp = await fetch("/api/stats");
+                var stats = await resp.json();
+                updateStats(stats);
+            } catch(e) {}
+
+            try {
+                var resp = await fetch("/api/records?limit=50");
+                var records = await resp.json();
+                var feed = document.getElementById("attendance-feed");
+                var emptyEl = feed.querySelector(".feed-empty");
+                document.getElementById("records-count").textContent = records.length + " 条";
+
+                var newRecords = records.filter(function(r) { return r.id > lastRecordId; });
+                if (newRecords.length > 0) {
+                    lastRecordId = Math.max.apply(null, newRecords.map(function(r) { return r.id; }));
+                    if (emptyEl) emptyEl.remove();
+
+                    newRecords.reverse().forEach(function(r, i) {
+                        var card = createAttendanceCard(r, true);
+                        card.style.animationDelay = (i * 0.08) + "s";
+                        feed.insertBefore(card, feed.firstChild);
+                    });
+
+                    var cards = feed.querySelectorAll(".attendance-card");
+                    while (cards.length > 15) {
+                        cards[cards.length - 1].remove();
+                        cards = feed.querySelectorAll(".attendance-card");
+                    }
+                }
+
+                if (records.length === 0 && !emptyEl) {
+                    feed.innerHTML = '<div class="feed-empty">等待打卡数据...</div>';
+                    lastRecordId = 0;
+                }
+            } catch(e) {}
+
+            try {
+                var resp = await fetch("/api/warnings?limit=50");
+                var warnings = await resp.json();
+                var feed = document.getElementById("warning-feed");
+                var emptyEl = feed.querySelector(".feed-empty");
+                document.getElementById("warnings-count").textContent = warnings.length + " 条";
+
+                var newWarnings = warnings.filter(function(w) { return w.id > lastWarningId; });
+                if (newWarnings.length > 0) {
+                    lastWarningId = Math.max.apply(null, newWarnings.map(function(w) { return w.id; }));
+                    if (emptyEl) emptyEl.remove();
+
+                    newWarnings.reverse().forEach(function(w, i) {
+                        var card = createWarningCard(w, true);
+                        card.style.animationDelay = (i * 0.1) + "s";
+                        feed.insertBefore(card, feed.firstChild);
+                    });
+
+                    var cards = feed.querySelectorAll(".warning-card");
+                    while (cards.length > 10) {
+                        cards[cards.length - 1].remove();
+                        cards = feed.querySelectorAll(".warning-card");
+                    }
+
+                    triggerAlert(newWarnings[newWarnings.length - 1]);
+                }
+
+                if (warnings.length === 0 && !emptyEl) {
+                    feed.innerHTML = '<div class="feed-empty">暂无告警记录</div>';
+                    lastWarningId = 0;
+                }
+            } catch(e) {}
+
+            document.getElementById("last-refresh").textContent = new Date().toLocaleTimeString("zh-CN");
+        }
+
+        async function simulateCheckin() {
+            var names = ["张三", "李四", "王五", "陈思何", "赵六"];
+            var name = names[Math.floor(Math.random() * names.length)];
+            var confidence = 0.90 + Math.random() * 0.09;
+            try {
+                await fetch("/api/attendance", {
+                    method: "POST",
+                    headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify({
+                        name: name,
+                        confidence: confidence,
+                        timestamp: new Date().toISOString().replace("T", " ").slice(0, 19)
+                    })
+                });
+                refresh();
+            } catch(e) {}
+        }
+
+        async function simulateAttack() {
+            var attacks = [
+                {type: "照片攻击", detail: "低纹理(laplacian=38.5) + 无微动位移(0.01)", severity: "warning"},
+                {type: "屏幕重放攻击", detail: "检测到屏幕摩尔纹干涉模式", severity: "critical"},
+                {type: "视频重放攻击", detail: "检测到周期性闪烁 + 边缘伪影", severity: "warning"},
+                {type: "3D面具攻击", detail: "深度图不一致，边缘梯度异常", severity: "critical"},
+                {type: "照片攻击", detail: "纹理方差过低(laplacian=22.1) + 无眨眼动作", severity: "warning"},
+                {type: "屏幕重放攻击", detail: "检测到LCD像素网格 + 镜面反射", severity: "critical"},
+            ];
+            var attack = attacks[Math.floor(Math.random() * attacks.length)];
+            try {
+                await fetch("/api/warning", {
+                    method: "POST",
+                    headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify({
+                        type: attack.type,
+                        detail: attack.detail,
+                        severity: attack.severity,
+                        timestamp: new Date().toISOString().replace("T", " ").slice(0, 19)
+                    })
+                });
+                refresh();
+            } catch(e) {}
+        }
+
+        async function clearAll() {
+            if (!confirm("确定要清空所有打卡记录和告警日志吗？")) return;
+            try {
+                await fetch("/api/clear", {method: "POST"});
+                lastRecordId = 0;
+                lastWarningId = 0;
+                prevWarningCount = 0;
+                document.getElementById("attendance-feed").innerHTML = '<div class="feed-empty">等待打卡数据...</div>';
+                document.getElementById("warning-feed").innerHTML = '<div class="feed-empty">暂无告警记录</div>';
+                document.getElementById("records-count").textContent = "0 条";
+                document.getElementById("warnings-count").textContent = "0 条";
+                document.getElementById("stat-today").textContent = "0";
+                document.getElementById("stat-total").textContent = "0";
+                document.getElementById("stat-people").textContent = "0";
+                document.getElementById("stat-warnings").textContent = "0";
+                document.getElementById("card-warnings").classList.remove("pulse-warn");
+            } catch(e) {}
+        }
+
+        refresh();
+        setInterval(refresh, 2000);
+    </script>
+
+</body>
+</html>
